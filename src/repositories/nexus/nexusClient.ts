@@ -1,5 +1,6 @@
-import axios, { AxiosInstance } from 'axios';
+import axios, { AxiosError, AxiosInstance } from 'axios';
 import * as vscode from 'vscode';
+import { spawn } from 'child_process';
 import { PackageRepository } from '../../core/interfaces';
 
 export interface LibraryInfo {
@@ -97,16 +98,38 @@ export class NexusClient implements PackageRepository {
             
             console.log(`Fetching libraries from: ${componentsUrl}`);
             
-            const auth = this.username && this.password 
-                ? { username: this.username, password: this.password }
-                : undefined;
+            console.log(`Nexus request auth configured: username=${Boolean(this.username)}, password=${Boolean(this.password)}`);
+            const components: any[] = [];
+            let continuationToken: string | null = null;
+            const seenTokens = new Set<string>();
+            let page = 0;
+            do {
+                const pageUrl = new URL(componentsUrl);
+                if (continuationToken) {
+                    pageUrl.searchParams.set('continuationToken', continuationToken);
+                }
 
-            const response = await this.client.get(componentsUrl, { auth });
+                const data = await this.getNexusJson(pageUrl.toString());
+                page++;
+                const pageItems = Array.isArray(data?.items) ? data.items : [];
+                components.push(...pageItems);
+                console.log(`Nexus page ${page}: items=${pageItems.length}; continuationToken=${data?.continuationToken ? 'present' : 'none'}`);
+
+                continuationToken = data?.continuationToken || null;
+                if (continuationToken && seenTokens.has(continuationToken)) {
+                    throw new Error('Nexus returned a repeated continuation token');
+                }
+                if (continuationToken) {
+                    seenTokens.add(continuationToken);
+                }
+            } while (continuationToken);
+
+            console.log(`Nexus total components loaded: ${components.length}`);
             
             const libraries: LibraryInfo[] = [];
             
-            if (response.data && response.data.items) {
-                for (const component of response.data.items) {
+            if (components.length > 0) {
+                for (const component of components) {
                     if (component.assets && component.assets.length > 0) {
                         const asset = component.assets[0]; // Tomar el primer asset
                         
@@ -136,20 +159,92 @@ export class NexusClient implements PackageRepository {
             console.log(`Found ${libraries.length} libraries from Nexus`);
             return libraries;
         } catch (error) {
-            console.error('Error fetching libraries:', error);
-            
-            // Fallback: retornar librerías de ejemplo si no se puede conectar
-            const mockLibraries: LibraryInfo[] = [
-                {
-                    name: 'example_library',
-                    version: '1.0.0',
-                    downloadUrl: `${this.baseUrl}/example_library/1.0.0/example_library-1.0.0.tar.gz`,
-                    size: 'Unknown'
-                }
-            ];
-            
-            throw new Error(`Failed to fetch libraries from Nexus: ${error}`);
+            const details = this.describeRequestError(error);
+            console.error('Error fetching libraries from Nexus:', details);
+            throw new Error(`Failed to fetch libraries from Nexus: ${details}`);
         }
+    }
+
+    private getNexusJson(url: string): Promise<any> {
+        const authorization = Buffer.from(`${this.username}:${this.password}`).toString('base64');
+        const curlConfig = [
+            `url = ${this.quoteCurlConfig(url)}`,
+            `header = ${this.quoteCurlConfig(`Authorization: Basic ${authorization}`)}`,
+            `header = ${this.quoteCurlConfig('Accept: application/json')}`,
+            'connect-timeout = 10',
+            'max-time = 15',
+            'silent',
+            'show-error',
+            `write-out = ${this.quoteCurlConfig('__NEXUS_HTTP_STATUS__%{http_code}')}`
+        ].join('\n');
+
+        return new Promise((resolve, reject) => {
+            let output = '';
+            let errorOutput = '';
+            const curl = spawn('curl', ['-q', '--config', '-'], {
+                windowsHide: true,
+                stdio: ['pipe', 'pipe', 'pipe']
+            });
+
+            curl.stdout.setEncoding('utf8');
+            curl.stderr.setEncoding('utf8');
+            curl.stdout.on('data', chunk => { output += chunk; });
+            curl.stderr.on('data', chunk => { errorOutput += chunk; });
+            curl.on('error', error => reject(new Error(`Could not start curl: ${error.message}`)));
+            curl.on('close', code => {
+                const marker = '__NEXUS_HTTP_STATUS__';
+                const markerIndex = output.lastIndexOf(marker);
+                if (markerIndex < 0) {
+                    reject(new Error(`curl returned no HTTP status (exit=${code}); ${errorOutput.trim()}`));
+                    return;
+                }
+
+                const body = output.slice(0, markerIndex);
+                const status = Number(output.slice(markerIndex + marker.length).trim());
+                if (code !== 0 || status < 200 || status >= 300) {
+                    reject(new Error(`HTTP ${status || 'unknown'}; ${errorOutput.trim()}; response=${body.slice(0, 2000)}`));
+                    return;
+                }
+                try {
+                    resolve(JSON.parse(body));
+                } catch (error) {
+                    reject(new Error(`Invalid JSON response from Nexus: ${error instanceof Error ? error.message : String(error)}`));
+                }
+            });
+            curl.stdin.end(curlConfig);
+        });
+    }
+
+    private quoteCurlConfig(value: string): string {
+        return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n')}"`;
+    }
+
+    private describeRequestError(error: unknown): string {
+        if (axios.isAxiosError(error)) {
+            const axiosError = error as AxiosError;
+            const status = axiosError.response?.status;
+            const responseData = axiosError.response?.data;
+            let body: string | undefined;
+
+            if (responseData !== undefined) {
+                body = typeof responseData === 'string'
+                    ? responseData
+                    : JSON.stringify(responseData);
+                if (body.length > 2000) {
+                    body = `${body.slice(0, 2000)}…`;
+                }
+            }
+
+            return [
+                status ? `HTTP ${status}` : undefined,
+                `code=${axiosError.code || 'unknown'}`,
+                axiosError.message,
+                axiosError.config?.url ? `url=${axiosError.config.url}` : undefined,
+                body ? `response=${body}` : undefined
+            ].filter(Boolean).join('; ');
+        }
+
+        return error instanceof Error ? error.message : String(error);
     }
 
     public async downloadLibrary(library: LibraryInfo, destinationPath: string): Promise<void> {
@@ -228,19 +323,17 @@ export class NexusClient implements PackageRepository {
             
             // Buscar por nombre exacto: shared_library/0.0.1/shared_library-0.0.1.tar.gz
             const exactName = `${libraryName}/${version}/${libraryName}-${version}.tar.gz`;
-            const searchUrl = `${baseApiUrl}/service/rest/v1/search?repository=${repoName}&name=${exactName}`;
+            const searchUrl = new URL(`${baseApiUrl}/service/rest/v1/search`);
+            searchUrl.searchParams.set('repository', repoName);
+            searchUrl.searchParams.set('name', exactName);
             
-            console.log(`🔍 Searching for library details: ${searchUrl}`);
+            console.log(`Searching for library details: ${searchUrl.toString()}`);
             
             await this.loadConfiguration();
-            const auth = this.username && this.password 
-                ? { username: this.username, password: this.password }
-                : undefined;
-
-            const response = await this.client.get(searchUrl, { auth });
+            const response = await this.getNexusJson(searchUrl.toString());
             
-            if (response.data && response.data.items && response.data.items.length > 0) {
-                const item = response.data.items[0];
+            if (response && response.items && response.items.length > 0) {
+                const item = response.items[0];
                 
                 // El item puede tener assets o ser directamente el asset
                 let asset = item;

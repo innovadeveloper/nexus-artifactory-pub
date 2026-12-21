@@ -1,5 +1,6 @@
 // A launch configuration that compiles the extension and then opens it inside a new window
 // Use IntelliSense to learn about possible attributes.
+// crea una configuraciòn launch.json para generar el nuevo vsix
 // Hover to view descriptions of existing attributes.
 // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
 {
@@ -15,7 +16,15 @@
 			"outFiles": [
 				"${workspaceFolder}/out/**/*.js"
 			],
-			"preLaunchTask": "${defaultBuildTask}"
+			"preLaunchTask": "Compile Extension"
+		},
+		{
+			"name": "Package VSIX",
+			"type": "node-terminal",
+			"request": "launch",
+			"command": "npm run package",
+			"cwd": "${workspaceFolder}",
+			"preLaunchTask": "Compile Extension"
 		}
 	]
 }

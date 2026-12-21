@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 import { LibraryProvider, Library } from './tree/libraryProvider';
+import { LibraryWebviewProvider } from './tree/libraryWebviewProvider';
 import { CompatibilityProvider, CompatibilityNode } from './tree/compatibilityProvider';
 import { NexusClient } from './repositories/nexus/nexusClient';
 import * as path from 'path';
 import * as fs from 'fs-extra';
 
 export function activate(context: vscode.ExtensionContext) {
-    console.log('🚀 LibManager Flutter Libraries extension activated');
+    console.log('LibManager Flutter Libraries extension activated');
 
     // Mostrar mensaje de activación inmediato
     vscode.window.showInformationMessage('🎉 [LibManager] Extension activated! Check Activity Bar for the LibManager icon.');
@@ -33,23 +34,19 @@ export function activate(context: vscode.ExtensionContext) {
         }
     }, 2000);
 
-    // Registrar TreeView
-    const treeView = vscode.window.createTreeView('libmanagerLibraries', {
-        treeDataProvider: libraryProvider,
-        showCollapseAll: true
-    });
+    // Registrar el panel con búsqueda integrada
+    const librariesView = vscode.window.registerWebviewViewProvider(
+        'libmanagerLibraries',
+        new LibraryWebviewProvider(libraryProvider),
+        { webviewOptions: { retainContextWhenHidden: true } }
+    );
 
     const compatibilityView = vscode.window.createTreeView('libmanagerCompatibility', {
         treeDataProvider: compatibilityProvider,
         showCollapseAll: true
     });
 
-    // Agregar evento de doble clic para mostrar detalles
-    treeView.onDidChangeSelection(async (e) => {
-        // Eliminar el evento de clic simple - solo responder a comandos específicos
-    });
-    
-    // Comando para mostrar detalles (se ejecuta en doble clic via contributes)
+    // Comando para mostrar detalles
     const showDetailsCommand = vscode.commands.registerCommand('libmanager.showDetails', async (library: Library) => {
         if (library instanceof Library) {
             await showLibraryDetails(library, nexusClient);
@@ -364,7 +361,7 @@ ${library.downloadUrl ? `Download URL: ${library.downloadUrl}` : ''}
         showDetailsCommand,
         updateCredentialsCommand,
         scanModuleCommand,
-        treeView,
+        librariesView,
         compatibilityView
     );
 }
@@ -419,12 +416,12 @@ async function showLibraryDetails(library: Library, nexusClient: NexusClient): P
         try {
             detailedInfo = await nexusClient.getLibraryDetails(library.name, library.version);
             if (detailedInfo) {
-                additionalInfo = '✅ Detailed information loaded from Nexus';
+                additionalInfo = 'Details loaded from Nexus';
             } else {
-                additionalInfo = '⚠️ Could not load detailed information';
+                additionalInfo = 'Additional details are unavailable';
             }
         } catch (error) {
-            additionalInfo = '❌ Error loading library details';
+            additionalInfo = 'Could not load additional details';
         }
 
         // Crear contenido HTML con los detalles
@@ -436,145 +433,164 @@ async function showLibraryDetails(library: Library, nexusClient: NexusClient): P
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>${library.name} Details</title>
             <style>
+                * { box-sizing: border-box; }
                 body {
                     font-family: var(--vscode-font-family);
                     color: var(--vscode-foreground);
                     background-color: var(--vscode-editor-background);
-                    padding: 20px;
-                    line-height: 1.6;
+                    padding: 28px 32px;
+                    line-height: 1.5;
+                    max-width: 920px;
+                    margin: 0 auto;
                 }
                 .header {
-                    border-bottom: 2px solid var(--vscode-panel-border);
-                    padding-bottom: 15px;
-                    margin-bottom: 20px;
+                    display: flex;
+                    align-items: baseline;
+                    gap: 12px;
+                    border-bottom: 1px solid var(--vscode-panel-border);
+                    padding-bottom: 18px;
+                    margin-bottom: 8px;
                 }
                 .library-name {
-                    font-size: 24px;
-                    font-weight: bold;
-                    color: var(--vscode-textLink-foreground);
-                    margin-bottom: 5px;
+                    font-size: 21px;
+                    font-weight: 600;
+                    overflow-wrap: anywhere;
                 }
                 .version {
-                    font-size: 16px;
+                    font-size: 13px;
                     color: var(--vscode-descriptionForeground);
-                    background: var(--vscode-badge-background);
-                    padding: 4px 8px;
-                    border-radius: 4px;
-                    display: inline-block;
+                    font-family: var(--vscode-editor-font-family);
+                    white-space: nowrap;
                 }
-                .info-section {
-                    margin: 20px 0;
-                    padding: 15px;
-                    background: var(--vscode-editor-inactiveSelectionBackground);
-                    border-radius: 6px;
+                .details {
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    column-gap: 28px;
                 }
-                .info-label {
-                    font-weight: bold;
-                    color: var(--vscode-textLink-foreground);
-                    margin-bottom: 5px;
+                .detail {
+                    min-width: 0;
+                    padding: 13px 0;
+                    border-bottom: 1px solid var(--vscode-panel-border);
                 }
-                .info-value {
-                    margin-bottom: 10px;
+                .label {
+                    margin-bottom: 4px;
+                    color: var(--vscode-descriptionForeground);
+                    font-size: 11px;
+                    font-weight: 600;
+                    letter-spacing: .04em;
+                    text-transform: uppercase;
+                }
+                .value {
+                    font-size: 13px;
+                    overflow-wrap: anywhere;
+                }
+                .mono {
                     font-family: var(--vscode-editor-font-family);
                 }
-                .download-url {
-                    word-break: break-all;
-                    background: var(--vscode-textBlockQuote-background);
-                    padding: 8px;
-                    border-radius: 4px;
-                    font-family: monospace;
-                    font-size: 12px;
+                .checksums {
+                    grid-column: 1 / -1;
                 }
-                .action-buttons {
-                    margin-top: 25px;
+                .checksums .value + .value { margin-top: 5px; }
+                code {
+                    color: var(--vscode-descriptionForeground);
+                    font-family: var(--vscode-editor-font-family);
+                    font-size: 12px;
+                    word-break: break-all;
+                }
+                .footer {
                     display: flex;
-                    gap: 10px;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 16px;
+                    margin-top: 22px;
                 }
                 .btn {
-                    background: var(--vscode-button-background);
-                    color: var(--vscode-button-foreground);
-                    border: none;
-                    padding: 10px 15px;
-                    border-radius: 4px;
-                    cursor: pointer;
-                    font-size: 14px;
-                }
-                .btn:hover {
-                    background: var(--vscode-button-hoverBackground);
-                }
-                .btn-secondary {
                     background: var(--vscode-button-secondaryBackground);
                     color: var(--vscode-button-secondaryForeground);
+                    border: 1px solid var(--vscode-panel-border);
+                    padding: 7px 12px;
+                    border-radius: 3px;
+                    cursor: pointer;
+                    font: inherit;
+                    font-size: 12px;
+                }
+                .btn:hover {
+                    background: var(--vscode-toolbar-hoverBackground);
                 }
                 .status {
-                    margin-top: 10px;
-                    padding: 8px;
-                    border-radius: 4px;
-                    background: var(--vscode-inputValidation-infoBackground);
+                    color: var(--vscode-descriptionForeground);
+                    font-size: 12px;
                 }
-                code {
-                    background: var(--vscode-textCodeBlock-background);
-                    padding: 2px 4px;
-                    border-radius: 3px;
-                    font-family: var(--vscode-editor-font-family);
-                    font-size: 11px;
-                    color: var(--vscode-textPreformat-foreground);
+                @media (max-width: 600px) {
+                    body { padding: 20px; }
+                    .details { grid-template-columns: 1fr; }
+                    .checksums { grid-column: auto; }
+                    .footer { align-items: flex-start; flex-direction: column; }
                 }
             </style>
         </head>
         <body>
             <div class="header">
-                <div class="library-name">📦 ${library.name}</div>
+                <div class="library-name">${library.name}</div>
                 <div class="version">v${library.version}</div>
             </div>
 
-            <div class="info-section">
-                <div class="info-label">Status:</div>
-                <div class="info-value">${library.isInstalled ? 'Installed' : 'Available for installation'}</div>
+            <div class="details">
+                <div class="detail">
+                    <div class="label">Status</div>
+                    <div class="value">${library.isInstalled ? 'Installed' : 'Available for installation'}</div>
+                </div>
                 
-                <div class="info-label">Size:</div>
-                <div class="info-value">${detailedInfo?.size || library.size || 'Unknown'}</div>
+                <div class="detail">
+                    <div class="label">Size</div>
+                    <div class="value">${detailedInfo?.size || library.size || 'Unknown'}</div>
+                </div>
                 
                 ${(detailedInfo?.lastModified || library.lastModified) ? `
-                <div class="info-label">Last Modified:</div>
-                <div class="info-value">${new Date(detailedInfo?.lastModified || library.lastModified).toLocaleString()}</div>
+                <div class="detail">
+                    <div class="label">Last Modified</div>
+                    <div class="value">${new Date(detailedInfo?.lastModified || library.lastModified).toLocaleString()}</div>
+                </div>
                 ` : ''}
                 
                 ${detailedInfo?.lastDownloaded ? `
-                <div class="info-label">Last Downloaded:</div>
-                <div class="info-value">${new Date(detailedInfo.lastDownloaded).toLocaleString()}</div>
+                <div class="detail">
+                    <div class="label">Last Downloaded</div>
+                    <div class="value">${new Date(detailedInfo.lastDownloaded).toLocaleString()}</div>
+                </div>
                 ` : ''}
                 
                 ${detailedInfo?.uploader ? `
-                <div class="info-label">Uploaded by:</div>
-                <div class="info-value">${detailedInfo.uploader} (${detailedInfo.uploaderIp || 'unknown IP'})</div>
+                <div class="detail">
+                    <div class="label">Uploaded by</div>
+                    <div class="value">${detailedInfo.uploader} (${detailedInfo.uploaderIp || 'unknown IP'})</div>
+                </div>
                 ` : ''}
                 
                 ${detailedInfo?.contentType ? `
-                <div class="info-label">Content Type:</div>
-                <div class="info-value">${detailedInfo.contentType}</div>
+                <div class="detail">
+                    <div class="label">Content Type</div>
+                    <div class="value mono">${detailedInfo.contentType}</div>
+                </div>
                 ` : ''}
                 
                 ${detailedInfo?.checksum ? `
-                <div class="info-label">Checksums:</div>
-                <div class="info-value">
-                    ${detailedInfo.checksum.sha1 ? `SHA1: <code>${detailedInfo.checksum.sha1}</code><br>` : ''}
-                    ${detailedInfo.checksum.md5 ? `MD5: <code>${detailedInfo.checksum.md5}</code>` : ''}
+                <div class="detail checksums">
+                    <div class="label">Checksums</div>
+                    ${detailedInfo.checksum.sha1 ? `<div class="value mono">SHA1 <code>${detailedInfo.checksum.sha1}</code></div>` : ''}
+                    ${detailedInfo.checksum.md5 ? `<div class="value mono">MD5 <code>${detailedInfo.checksum.md5}</code></div>` : ''}
                 </div>
                 ` : ''}
             </div>
 
-            <div class="status">
-                ${additionalInfo}
-            </div>
-
-            <div class="action-buttons">
+            <div class="footer">
+                <div class="status">${additionalInfo}</div>
                 ${!library.isInstalled ? `
                 <button class="btn" onclick="installLibrary()">
                     Install Library
                 </button>
                 ` : `
-                <button class="btn btn-secondary" onclick="removeLibrary()">
+                <button class="btn" onclick="removeLibrary()">
                     Remove Library
                 </button>
                 `}
@@ -682,7 +698,7 @@ async function installLibrary(library: Library, workspacePath: string, nexusClie
         throw new Error('Download URL not available');
     }
     
-    console.log(`📥 Downloading ${library.name} from: ${library.downloadUrl}`);
+    console.log(`Downloading ${library.name} from: ${library.downloadUrl}`);
     vscode.window.showInformationMessage(`📥 Downloading ${fileName}...`);
     
     await nexusClient.downloadLibrary({
@@ -691,7 +707,7 @@ async function installLibrary(library: Library, workspacePath: string, nexusClie
         downloadUrl: library.downloadUrl
     }, downloadPath);
     
-    console.log(`✅ Downloaded to: ${downloadPath}`);
+    console.log(`Downloaded to: ${downloadPath}`);
     
     // Verificar que el archivo se descargó correctamente
     if (!await fs.pathExists(downloadPath)) {
@@ -699,10 +715,10 @@ async function installLibrary(library: Library, workspacePath: string, nexusClie
     }
     
     const stats = await fs.stat(downloadPath);
-    console.log(`📦 File size: ${Math.round(stats.size / 1024)} KB`);
+    console.log(`File size: ${Math.round(stats.size / 1024)} KB`);
     
     // Extraer archivo tar.gz
-    console.log(`🔓 Extracting ${fileName} to ${libraryPath}...`);
+    console.log(`Extracting ${fileName} to ${libraryPath}...`);
     vscode.window.showInformationMessage(`🔓 Extracting ${library.name}...`);
     
     const tar = require('tar');
@@ -712,15 +728,15 @@ async function installLibrary(library: Library, workspacePath: string, nexusClie
         strip: 1  // Quitar el directorio raíz del tar para extraer contenido directamente
     });
     
-    console.log(`✅ Extracted to: ${libraryPath}`);
+    console.log(`Extracted to: ${libraryPath}`);
     
     // Verificar que la extracción fue exitosa
     const extractedFiles = await fs.readdir(libraryPath);
-    console.log(`📂 Extracted files: ${extractedFiles.join(', ')}`);
+    console.log(`Extracted files: ${extractedFiles.join(', ')}`);
     
     // Limpiar archivo comprimido
     await fs.remove(downloadPath);
-    console.log(`🗑️ Cleaned up: ${downloadPath}`);
+    console.log(`Cleaned up: ${downloadPath}`);
     
     // Actualizar pubspec.yaml del proyecto principal
     const relativePath = path.relative(workspacePath, libraryPath);
@@ -792,7 +808,7 @@ async function removeLibrary(library: Library, workspacePath: string): Promise<v
     const packagesPath = path.join(workspacePath, packagesDir);
     const libraryPath = path.join(packagesPath, library.name);
     
-    console.log(`🗑️ Removing library from: ${libraryPath}`);
+    console.log(`Removing library from: ${libraryPath}`);
     
     // Verificar que el directorio de la librería existe
     if (!await fs.pathExists(libraryPath)) {
@@ -801,11 +817,11 @@ async function removeLibrary(library: Library, workspacePath: string): Promise<v
     
     // Eliminar directorio de la librería
     await fs.remove(libraryPath);
-    console.log(`✅ Deleted library directory: ${libraryPath}`);
+    console.log(`Deleted library directory: ${libraryPath}`);
     
     // Actualizar pubspec.yaml para remover la dependencia
     await removePubspecDependency(workspacePath, library.name);
-    console.log(`✅ Removed dependency from pubspec.yaml`);
+    console.log('Removed dependency from pubspec.yaml');
     
     vscode.window.showInformationMessage(
         `🗑️ ${library.name} removed successfully!`,
@@ -833,13 +849,13 @@ async function removePubspecDependency(workspacePath: string, libraryName: strin
     // Remover la dependencia si existe
     if (pubspec.dependencies && pubspec.dependencies[libraryName]) {
         delete pubspec.dependencies[libraryName];
-        console.log(`🗑️ Removed ${libraryName} from dependencies`);
+        console.log(`Removed ${libraryName} from dependencies`);
     }
     
     // También verificar dev_dependencies por si acaso
     if (pubspec.dev_dependencies && pubspec.dev_dependencies[libraryName]) {
         delete pubspec.dev_dependencies[libraryName];
-        console.log(`🗑️ Removed ${libraryName} from dev_dependencies`);
+        console.log(`Removed ${libraryName} from dev_dependencies`);
     }
     
     // Escribir archivo actualizado
